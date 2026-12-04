@@ -5,11 +5,27 @@
 #   GITHUB_REPO=<user>/<repo> ./scripts/bootstrap.sh   (override)
 set -euo pipefail
 
+# Always run from the repo root (works from scripts/ or anywhere)
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# Load AWS sandbox keys from .env (gitignored) if present
+if [ -f .env ]; then
+  set -a; . ./.env; set +a
+  echo "Loaded credentials from .env"
+fi
+
+# Fail early with a clear message if credentials are missing/invalid
+if ! ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text 2>/dev/null); then
+  echo "ERROR: AWS credentials are missing or invalid."
+  echo "Copy FRESH keys from the Pluralsight sandbox page into the .env file"
+  echo "(copy .env.example to .env and fill it in), then run this script again."
+  exit 1
+fi
+
 GITHUB_REPO="${GITHUB_REPO:-manojkumarsahoo-dev/Day-02-OIDC-SSM}"
 REGION="${REGION:-us-east-1}"
 BUCKET="${BUCKET:-terraform-state-bkt-manoj}"
 ROLE_NAME="${ROLE_NAME:-OIDC-role}"
-ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 PROVIDER_ARN="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/token.actions.githubusercontent.com"
 
 echo "==> S3 state bucket: $BUCKET"
@@ -29,7 +45,7 @@ if ! aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$PROVI
 fi
 
 echo "==> IAM role: $ROLE_NAME"
-cat > /tmp/trust.json <<JSON
+TRUST=$(cat <<JSON
 {
   "Version": "2012-10-17",
   "Statement": [{
@@ -43,10 +59,11 @@ cat > /tmp/trust.json <<JSON
   }]
 }
 JSON
+)
 if aws iam get-role --role-name "$ROLE_NAME" >/dev/null 2>&1; then
-  aws iam update-assume-role-policy --role-name "$ROLE_NAME" --policy-document file:///tmp/trust.json
+  aws iam update-assume-role-policy --role-name "$ROLE_NAME" --policy-document "$TRUST"
 else
-  aws iam create-role --role-name "$ROLE_NAME" --assume-role-policy-document file:///tmp/trust.json
+  aws iam create-role --role-name "$ROLE_NAME" --assume-role-policy-document "$TRUST"
 fi
 # Lab-grade permissions. Replace with a least-privilege policy for real use.
 aws iam attach-role-policy --role-name "$ROLE_NAME" --policy-arn arn:aws:iam::aws:policy/AdministratorAccess
@@ -56,5 +73,8 @@ echo "Done. Role ARN: arn:aws:iam::${ACCOUNT_ID}:role/${ROLE_NAME}"
 # Keep workflows in sync with the account this script ran against
 if [ -d .github/workflows ]; then
   sed -i -E "s#arn:aws:iam::[0-9]{12}:role/${ROLE_NAME}#arn:aws:iam::${ACCOUNT_ID}:role/${ROLE_NAME}#g" .github/workflows/*.yml
-  echo "Updated role-to-assume in .github/workflows/*.yml - commit and push these changes."
+  echo "Updated role-to-assume in .github/workflows/*.yml"
 fi
+echo
+echo "NEXT: git add -A && git commit -m 'bootstrap' && git push"
+echo "Then GitHub -> Actions: Test AWS OIDC -> ssh-keygen -> Infra -> Deploy"

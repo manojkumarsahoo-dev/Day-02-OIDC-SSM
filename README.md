@@ -39,18 +39,28 @@ GitHub Actions --OIDC--> AWS
 - 02A: uses an SSH config with `ProxyJump`, cleaner and reliable; removed the unneeded Terraform steps.
 - 02B: parameters passed as JSON file (shell quoting was fragile); packages only `python-app/` (previously extracted the whole repo into `/opt/python-app`); finds the instance by tag, so **no `PRIVATE_EC2_INSTANCE_ID` secret needed**; prints SSM output even on failure.
 
+## Quick start (VS Code + GitHub Actions)
+
+1. Open the repo in VS Code. Copy `.env.example` to `.env` and paste your sandbox keys into it (`.env` is gitignored).
+2. Open a **Git Bash** terminal in VS Code and run: `bash scripts/bootstrap.sh`
+   (creates the S3 state bucket, GitHub OIDC provider and `OIDC-role`, and updates the role ARN in the workflows).
+3. Push: `git add -A && git commit -m "bootstrap" && git push`
+4. GitHub → Actions, run in order: **Test AWS OIDC** → **Create & Import SSH Key via OIDC** → **01 - Terraform Infra via OIDC** → **02B - OIDC + SSM Deploy** (or 02A).
+
+No GitHub secrets or variables are needed.
+
 ## Prerequisites (one-time)
 
 **Quick way:** with admin credentials locally run
-`GITHUB_REPO=<user>/<repo> ./scripts/bootstrap.sh` – it creates items 1–3 below. Manual details:
+`./scripts/bootstrap.sh` (defaults to `manojkumarsahoo-dev/Day-02-OIDC-SSM`; override with `GITHUB_REPO=<user>/<repo>`) – it creates items 1–3 below. Manual details:
 
 1. **S3 state bucket** `terraform-state-bkt-manoj` in `us-east-1` must exist (see `backend.tf`).
 2. **GitHub OIDC provider** in IAM (`token.actions.githubusercontent.com`, audience `sts.amazonaws.com`).
-3. **IAM role `OIDC-role`** (account `822824391920`) whose trust policy allows your repo, e.g.:
+3. **IAM role `OIDC-role`** (account `216731772854`) whose trust policy allows your repo, e.g.:
    ```json
    {
      "Effect": "Allow",
-     "Principal": {"Federated": "arn:aws:iam::822824391920:oidc-provider/token.actions.githubusercontent.com"},
+     "Principal": {"Federated": "arn:aws:iam::216731772854:oidc-provider/token.actions.githubusercontent.com"},
      "Action": "sts:AssumeRoleWithWebIdentity",
      "Condition": {
        "StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
