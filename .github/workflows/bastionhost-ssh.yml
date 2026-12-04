@@ -2,7 +2,7 @@ name: 02A - OIDC + Bastion SSH Deploy
 
 on:
   workflow_dispatch:
-
+cd
 permissions:
   id-token: write
   contents: read
@@ -88,7 +88,12 @@ jobs:
           ssh bastion "echo Bastion SSH OK"
           ssh private "echo Private EC2 SSH OK"
 
-      # 7. Copy app through bastion
+      # 7. Prepare private host (python, /opt/python-app, systemd service) - idempotent
+      - name: Prepare private EC2
+        run: |
+          ssh private "sudo bash -s" < python-app/prepare-host.sh
+
+      # 7b. Copy app through bastion
       - name: Copy Python application
         run: |
           scp -r ./python-app/* private:/opt/python-app/

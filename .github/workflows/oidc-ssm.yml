@@ -46,6 +46,7 @@ jobs:
             "mkdir -p /opt/python-app",
             "echo '${B64_APP}' | base64 -d > /tmp/app.tar.gz",
             "tar -xzf /tmp/app.tar.gz -C /opt/python-app",
+            "bash /opt/python-app/prepare-host.sh",
             "cd /opt/python-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt",
             "chown -R ec2-user:ec2-user /opt/python-app",
             "systemctl restart python-app.service",

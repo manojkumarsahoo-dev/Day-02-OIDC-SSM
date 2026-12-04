@@ -275,6 +275,9 @@ resource "aws_instance" "private" {
   iam_instance_profile        = aws_iam_instance_profile.ec2_profile.name
   key_name                    = var.key_name
 
+  # Re-create the instance if user_data changes (cloud-init only runs it once)
+  user_data_replace_on_change = true
+
   # Needs the NAT route up before user_data runs (dnf needs internet)
   depends_on = [aws_route_table_association.private, aws_nat_gateway.nat]
 
