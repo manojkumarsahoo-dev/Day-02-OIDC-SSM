@@ -23,6 +23,10 @@ if ! ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text 2>/d
 fi
 
 GITHUB_REPO="${GITHUB_REPO:-manojkumarsahoo-dev/Day-02-OIDC-SSM}"
+# GitHub may issue the OIDC "sub" claim with immutable IDs: repo:<owner>@<ownerId>/<repo>@<repoId>
+# Both formats are allowed in the trust policy so either works.
+SUB_PLAIN="repo:${GITHUB_REPO}:*"
+SUB_WITH_IDS="${SUB_WITH_IDS:-repo:manojkumarsahoo-dev@231850671/Day-02-OIDC-SSM@1465039353:*}"
 REGION="${REGION:-us-east-1}"
 BUCKET="${BUCKET:-terraform-state-bkt-manoj}"
 ROLE_NAME="${ROLE_NAME:-OIDC-role}"
@@ -54,7 +58,7 @@ TRUST=$(cat <<JSON
     "Action": "sts:AssumeRoleWithWebIdentity",
     "Condition": {
       "StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
-      "StringLike":   {"token.actions.githubusercontent.com:sub": "repo:${GITHUB_REPO}:*"}
+      "StringLike":   {"token.actions.githubusercontent.com:sub": ["${SUB_PLAIN}", "${SUB_WITH_IDS}"]}
     }
   }]
 }
