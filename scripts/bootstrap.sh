@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # One-time bootstrap: S3 state bucket + GitHub OIDC provider + IAM role "OIDC-role".
 # Run locally with admin AWS credentials:
-#   GITHUB_REPO=<user>/<repo> ./scripts/bootstrap.sh
+#   ./scripts/bootstrap.sh            (uses the default repo below)
+#   GITHUB_REPO=<user>/<repo> ./scripts/bootstrap.sh   (override)
 set -euo pipefail
 
-: "${GITHUB_REPO:?Set GITHUB_REPO=<user>/<repo>}"
+GITHUB_REPO="${GITHUB_REPO:-manojkumarsahoo-dev/Day-02-OIDC-SSM}"
 REGION="${REGION:-us-east-1}"
 BUCKET="${BUCKET:-terraform-state-bkt-manoj}"
 ROLE_NAME="${ROLE_NAME:-OIDC-role}"
