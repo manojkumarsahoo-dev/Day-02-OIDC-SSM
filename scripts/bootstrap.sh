@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# One-time bootstrap: S3 state bucket + GitHub OIDC provider + IAM role "OIDC-role".
+# Run locally with admin AWS credentials:
+#   GITHUB_REPO=<user>/<repo> ./scripts/bootstrap.sh
+set -euo pipefail
+
+: "${GITHUB_REPO:?Set GITHUB_REPO=<user>/<repo>}"
+REGION="${REGION:-us-east-1}"
+BUCKET="${BUCKET:-terraform-state-bkt-manoj}"
+ROLE_NAME="${ROLE_NAME:-OIDC-role}"
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+PROVIDER_ARN="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/token.actions.githubusercontent.com"
+
+echo "==> S3 state bucket: $BUCKET"
+if ! aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
+  aws s3api create-bucket --bucket "$BUCKET" --region "$REGION"   # us-east-1 needs no LocationConstraint
+fi
+aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled
+aws s3api put-public-access-block --bucket "$BUCKET" --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+
+echo "==> GitHub OIDC provider"
+if ! aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$PROVIDER_ARN" >/dev/null 2>&1; then
+  aws iam create-open-id-connect-provider \
+    --url https://token.actions.githubusercontent.com \
+    --client-id-list sts.amazonaws.com \
+    --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1
+fi
+
+echo "==> IAM role: $ROLE_NAME"
+cat > /tmp/trust.json <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {"Federated": "${PROVIDER_ARN}"},
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": {
+      "StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
+      "StringLike":   {"token.actions.githubusercontent.com:sub": "repo:${GITHUB_REPO}:*"}
+    }
+  }]
+}
+JSON
+if aws iam get-role --role-name "$ROLE_NAME" >/dev/null 2>&1; then
+  aws iam update-assume-role-policy --role-name "$ROLE_NAME" --policy-document file:///tmp/trust.json
+else
+  aws iam create-role --role-name "$ROLE_NAME" --assume-role-policy-document file:///tmp/trust.json
+fi
+# Lab-grade permissions. Replace with a least-privilege policy for real use.
+aws iam attach-role-policy --role-name "$ROLE_NAME" --policy-arn arn:aws:iam::aws:policy/AdministratorAccess
+
+echo "Done. Role ARN: arn:aws:iam::${ACCOUNT_ID}:role/${ROLE_NAME}"
+echo "If the account ID differs from 822824391920, update role-to-assume in .github/workflows/*.yml"

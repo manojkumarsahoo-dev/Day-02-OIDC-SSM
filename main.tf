@@ -1,6 +1,6 @@
 
 terraform {
-  required_version = ">= 1.5.0"
+  required_version = ">= 1.10.0"  # backend use_lockfile needs 1.10+
 
   required_providers {
     aws = {
@@ -13,6 +13,7 @@ terraform {
 provider "aws" {
   region = "us-east-1"
 }
+
 
 #---------------- VPC ----------------
 
@@ -142,6 +143,14 @@ resource "aws_security_group" "public_sg" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
+  ingress {
+    description = "SSH (bastion)"
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = [var.ssh_allowed_cidr]
+  }
+
   egress {
     from_port   = 0
     to_port     = 0
@@ -158,6 +167,22 @@ resource "aws_security_group" "private_sg" {
   name        = "private-instance-sg"
   description = "Private instance security group"
   vpc_id      = aws_vpc.main.id
+
+  ingress {
+    description     = "SSH from bastion only"
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    security_groups = [aws_security_group.public_sg.id]
+  }
+
+  ingress {
+    description     = "Flask app from public instance only"
+    from_port       = 5000
+    to_port         = 5000
+    protocol        = "tcp"
+    security_groups = [aws_security_group.public_sg.id]
+  }
 
   egress {
     from_port   = 0
@@ -224,6 +249,7 @@ resource "aws_instance" "public" {
   vpc_security_group_ids      = [aws_security_group.public_sg.id]
   associate_public_ip_address = true
   iam_instance_profile        = aws_iam_instance_profile.ec2_profile.name
+  key_name                    = var.key_name
 
   user_data = <<-EOF
     #!/bin/bash
@@ -247,6 +273,35 @@ resource "aws_instance" "private" {
   vpc_security_group_ids      = [aws_security_group.private_sg.id]
   associate_public_ip_address = false
   iam_instance_profile        = aws_iam_instance_profile.ec2_profile.name
+  key_name                    = var.key_name
+
+  # Needs the NAT route up before user_data runs (dnf needs internet)
+  depends_on = [aws_route_table_association.private, aws_nat_gateway.nat]
+
+  user_data = <<-EOF
+    #!/bin/bash
+    dnf install -y python3 python3-pip
+    mkdir -p /opt/python-app
+    chown ec2-user:ec2-user /opt/python-app
+
+    cat > /etc/systemd/system/python-app.service <<'UNIT'
+    [Unit]
+    Description=Python Flask App
+    After=network.target
+
+    [Service]
+    User=ec2-user
+    WorkingDirectory=/opt/python-app
+    ExecStart=/opt/python-app/venv/bin/python /opt/python-app/app.py
+    Restart=always
+
+    [Install]
+    WantedBy=multi-user.target
+    UNIT
+
+    systemctl daemon-reload
+    systemctl enable python-app.service
+  EOF
 
   tags = {
     Name = "private-ec2"

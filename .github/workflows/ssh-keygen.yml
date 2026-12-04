@@ -33,13 +33,13 @@ jobs:
         run: |
           aws ec2 import-key-pair \
             --key-name "${{ inputs.key_name }}" \
-            --public-key-material fileb://~/.ssh/id_ed25519.pub
+            --public-key-material fileb://$HOME/.ssh/id_ed25519.pub
 
       - name: Store private key securely in AWS SSM Parameter Store (SecureString)
         run: |
           aws ssm put-parameter \
             --name "/ssh/${{ inputs.key_name }}/private_key" \
-            --value "file://~/.ssh/id_ed25519" \
+            --value "file://$HOME/.ssh/id_ed25519" \
             --type "SecureString" \
             --overwrite
 

@@ -1,5 +1,4 @@
-
-name: 02A - OIDC + Public EC2 SSH Tunnel Deploy
+name: 02A - OIDC + Bastion SSH Deploy
 
 on:
   workflow_dispatch:
@@ -24,40 +23,24 @@ jobs:
           role-to-assume: arn:aws:iam::822824391920:role/OIDC-role
           aws-region: us-east-1
 
-      # 3. Install Terraform
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: 1.10.5
-
-      # 4. Initialize existing Terraform backend
-      - name: Terraform Init
-        run: terraform init -input=false
-
-      # 5. Check existing Terraform state
-      - name: Verify Terraform state
-        run: |
-          set -euo pipefail
-
-          echo "Checking Terraform-managed resources..."
-          terraform state list
-
-            # 3. Retrieve existing EC2 IP addresses using AWS CLI
+      # 3. Retrieve EC2 IP addresses
       - name: Get EC2 IP addresses
         run: |
+          set -euo pipefail
           PUBLIC_EC2_IP=$(aws ec2 describe-instances \
             --filters "Name=tag:Name,Values=public-ec2" \
                       "Name=instance-state-name,Values=running" \
-            --query "Reservations[].Instances[].PublicIpAddress" \
+            --query "Reservations[0].Instances[0].PublicIpAddress" \
             --output text)
 
           PRIVATE_EC2_IP=$(aws ec2 describe-instances \
             --filters "Name=tag:Name,Values=private-ec2" \
                       "Name=instance-state-name,Values=running" \
-            --query "Reservations[].Instances[].PrivateIpAddress" \
+            --query "Reservations[0].Instances[0].PrivateIpAddress" \
             --output text)
 
-          if [ -z "$PUBLIC_EC2_IP" ] || [ -z "$PRIVATE_EC2_IP" ]; then
+          if [ -z "$PUBLIC_EC2_IP" ] || [ "$PUBLIC_EC2_IP" = "None" ] || \
+             [ -z "$PRIVATE_EC2_IP" ] || [ "$PRIVATE_EC2_IP" = "None" ]; then
             echo "ERROR: Could not find both EC2 instances"
             exit 1
           fi
@@ -65,69 +48,65 @@ jobs:
           echo "PUBLIC_EC2_IP=$PUBLIC_EC2_IP" >> "$GITHUB_ENV"
           echo "PRIVATE_EC2_IP=$PRIVATE_EC2_IP" >> "$GITHUB_ENV"
 
-          echo "EC2 IP addresses retrieved successfully"
-
-      # 7. Retrieve SSH private key from SSM
+      # 4. Retrieve SSH private key from SSM Parameter Store
       - name: Retrieve SSH private key
         run: |
+          set -euo pipefail
           mkdir -p ~/.ssh
-
           aws ssm get-parameter \
             --name "/ssh/github-bastion-key/private_key" \
             --with-decryption \
             --query "Parameter.Value" \
             --output text > ~/.ssh/id_ed25519
-
           chmod 600 ~/.ssh/id_ed25519
 
-      # 8. Configure SSH known hosts
-      - name: Configure SSH known hosts
+      # 5. SSH config: bastion (public) + private host via ProxyJump
+      - name: Configure SSH
         run: |
           ssh-keyscan -H "$PUBLIC_EC2_IP" >> ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host bastion
+            HostName $PUBLIC_EC2_IP
+            User ec2-user
+            IdentityFile ~/.ssh/id_ed25519
+            StrictHostKeyChecking yes
 
-      # 9. Test public EC2 SSH connection
-      - name: Test public EC2 connection
+          Host private
+            HostName $PRIVATE_EC2_IP
+            User ec2-user
+            IdentityFile ~/.ssh/id_ed25519
+            ProxyJump bastion
+            StrictHostKeyChecking no
+            UserKnownHostsFile /dev/null
+          CFG
+          sed -i 's/^          //' ~/.ssh/config
+          chmod 600 ~/.ssh/config ~/.ssh/known_hosts
+
+      # 6. Test connections
+      - name: Test bastion and private connection
         run: |
-          ssh -i ~/.ssh/id_ed25519 \
-            -o StrictHostKeyChecking=yes \
-            ubuntu@"$PUBLIC_EC2_IP" \
-            "echo Public EC2 SSH connection successful"
+          ssh bastion "echo Bastion SSH OK"
+          ssh private "echo Private EC2 SSH OK"
 
-      # 10. Prepare private EC2
-      - name: Prepare private EC2
-        run: |
-          ssh -i ~/.ssh/id_ed25519 \
-            -o StrictHostKeyChecking=no \
-            -J ubuntu@"$PUBLIC_EC2_IP" \
-            ubuntu@"$PRIVATE_EC2_IP" \
-            "sudo mkdir -p /opt/python-app &&
-             sudo chown ubuntu:ubuntu /opt/python-app"
-
-      # 11. Copy Python application through public EC2
+      # 7. Copy app through bastion
       - name: Copy Python application
         run: |
-          scp -i ~/.ssh/id_ed25519 \
-            -o StrictHostKeyChecking=no \
-            -o ProxyJump=ubuntu@"$PUBLIC_EC2_IP" \
-            -r ./python-app/* \
-            ubuntu@"$PRIVATE_EC2_IP":/opt/python-app/
+          scp -r ./python-app/* private:/opt/python-app/
 
-      # 12. Install dependencies and restart application
+      # 8. Install dependencies in a venv and restart service
       - name: Deploy Python application
         run: |
-          ssh -i ~/.ssh/id_ed25519 \
-            -o StrictHostKeyChecking=no \
-            -J ubuntu@"$PUBLIC_EC2_IP" \
-            ubuntu@"$PRIVATE_EC2_IP" "
-              cd /opt/python-app &&
-              pip3 install --break-system-packages -r requirements.txt &&
-              sudo systemctl restart python-app.service &&
-              sudo systemctl status python-app.service --no-pager
-            "
+          ssh private "
+            set -e
+            cd /opt/python-app
+            python3 -m venv venv
+            venv/bin/pip install -r requirements.txt
+            sudo systemctl restart python-app.service
+            sleep 2
+            curl -fsS http://localhost:5000/health
+          "
 
-      # 13. Cleanup SSH private key
+      # 9. Cleanup
       - name: Cleanup SSH keys
         if: always()
-        run: |
-          rm -f ~/.ssh/id_ed25519
+        run: rm -rf ~/.ssh/id_ed25519 ~/.ssh/config

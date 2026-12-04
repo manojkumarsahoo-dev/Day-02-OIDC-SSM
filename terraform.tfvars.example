@@ -1,0 +1,3 @@
+# Copy to terraform.tfvars to override defaults (CI uses the defaults)
+key_name         = "github-bastion-key"
+ssh_allowed_cidr = "0.0.0.0/0" # restrict to your IP/CIDR if possible
