@@ -17,7 +17,7 @@ jobs:
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::216731772854:role/OIDC-role
+          role-to-assume: arn:aws:iam::767397965014:role/OIDC-role
           aws-region: us-east-1
 
       - name: Find private EC2 instance
