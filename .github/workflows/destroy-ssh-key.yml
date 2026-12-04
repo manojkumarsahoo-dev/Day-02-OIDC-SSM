@@ -1,0 +1,56 @@
+name: Destroy SSH Key via OIDC
+
+on:
+  workflow_dispatch:
+    inputs:
+      key_name:
+        description: "AWS EC2 Key Pair name to delete"
+        required: true
+        default: "github-bastion-key"
+      confirm_delete:
+        description: "Type DELETE to confirm destroying the key pair and SSM parameter"
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  destroy-ssh-key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Guard against accidental deletion
+        run: |
+          if [ "${{ inputs.confirm_delete }}" != "DELETE" ]; then
+            echo "Confirmation failed. Enter DELETE in confirm_delete to proceed."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::216731772854:role/OIDC-role
+          aws-region: us-east-1
+
+      - name: Delete EC2 Key Pair
+        run: |
+          aws ec2 delete-key-pair \
+            --key-name "${{ inputs.key_name }}"
+
+      - name: Delete private key from AWS SSM Parameter Store
+        run: |
+          aws ssm delete-parameter \
+            --name "/ssh/${{ inputs.key_name }}/private_key"
+
+      - name: Verify deletion
+        run: |
+          if aws ec2 describe-key-pairs --key-names "${{ inputs.key_name }}" >/dev/null 2>&1; then
+            echo "EC2 key pair '${{ inputs.key_name }}' still exists."
+            exit 1
+          fi
+          if aws ssm get-parameter --name "/ssh/${{ inputs.key_name }}/private_key" >/dev/null 2>&1; then
+            echo "SSM parameter '/ssh/${{ inputs.key_name }}/private_key' still exists."
+            exit 1
+          fi
+          echo "Successfully deleted EC2 key pair and SSM parameter for '${{ inputs.key_name }}'."
