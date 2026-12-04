@@ -92,7 +92,15 @@ jobs:
       - name: Copy Python application
         run: |
           scp -r ./python-app/* private:/opt/python-app/
-
+          
+      # 7b. Copy app through bastion (tar over ssh + sudo)
+      - name: Copy Python application
+        run: |
+          tar -czf - -C python-app . | ssh private \
+            "sudo mkdir -p /opt/python-app &&
+             sudo tar -xzf - -C /opt/python-app &&
+             sudo chown -R ec2-user:ec2-user /opt/python-app &&
+             ls -la /opt/python-app"
       # 8. Install dependencies in a venv and restart service
       - name: Deploy Python application
         run: |
