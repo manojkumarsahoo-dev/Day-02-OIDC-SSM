@@ -24,7 +24,7 @@ fi
 
 GITHUB_REPO="${GITHUB_REPO:-manojkumarsahoo-dev/Day-02-OIDC-SSM}"
 REGION="${REGION:-us-east-1}"
-BUCKET="${BUCKET:-terraform-state-bkt-manoj}"
+BUCKET="${BUCKET:-terraform-state-bucket-manoj}"
 ROLE_NAME="${ROLE_NAME:-OIDC-role}"
 PROVIDER_ARN="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/token.actions.githubusercontent.com"
 
