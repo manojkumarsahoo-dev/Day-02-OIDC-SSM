@@ -1,99 +1,225 @@
-# Day-02 – GitHub Actions OIDC + Terraform + SSH/SSM Deploy
+# Day-02-OIDC-SSM: Deploy a Python Flask App on AWS with Terraform + GitHub Actions (OIDC)
 
-Deploys a Flask app to a **private EC2 instance** on AWS using GitHub Actions with **OIDC** (no stored AWS keys). Two deploy paths are provided:
+Provision AWS infrastructure with **Terraform** and deploy a Python Flask app to a **private EC2 instance**, all from **GitHub Actions** using **OIDC** (no long-lived AWS keys stored in GitHub). The app can be deployed in two ways:
 
-- **02A – Bastion SSH:** GitHub runner → public EC2 (bastion) → private EC2
-- **02B – SSM Run Command:** GitHub runner → AWS SSM → private EC2 (no SSH needed)
+- **02A: Bastion + SSH:** the workflow copies the app through the public bastion host to the private instance.
+- **02B: SSM Run Command:** the workflow deploys with AWS Systems Manager, so no SSH and no open port 22 are needed.
+
+---
+
+## Architecture
 
 ```
-GitHub Actions --OIDC--> AWS
-  Public subnet : public-ec2 (nginx, bastion)  + NAT Gateway
-  Private subnet: private-ec2 (Flask :5000, systemd python-app.service)
+GitHub Actions (OIDC -> sts:AssumeRoleWithWebIdentity)
+        |
+        v
++---------------------------- AWS VPC (us-east-1) ----------------------------+
+|                                                                              |
+|  Public subnet                          Private subnet                       |
+|  +--------------------+  SSH tunnel   +--------------------------------+     |
+|  | EC2 (Bastion host) | ------------> | Private EC2 app server         |     |
+|  +--------------------+               | Python Flask app, port 5000    |     |
+|        |                              | No port 22 exposed             |     |
+|  Internet Gateway                     +--------------------------------+     |
+|                                          ^ outbound via NAT Gateway          |
+|                                          ^ SSM Session Manager / Run Command |
++------------------------------------------------------------------------------+
 ```
 
-## Repo layout
+**Terraform creates 17 resources:** VPC, public and private subnets, Internet Gateway, NAT Gateway + Elastic IP, route tables and associations, security groups, IAM role and instance profile for SSM, a public EC2 (bastion) and a private EC2 (app server).
 
-| Path | Purpose |
+**State backend:** S3 bucket `terraform-state-bkt-manoj` (encrypted, with S3 native state locking via `use_lockfile`).
+
+---
+
+## Repository Structure
+
+```
+Day-02-OIDC-SSM/
+├── .github/workflows/     # GitHub Actions workflows
+├── python-app/            # Flask application
+├── scripts/
+│   └── bootstrap.sh       # One-time setup: S3 state bucket + GitHub OIDC provider + IAM role
+├── .env.example           # Copy to .env and fill in AWS credentials (bootstrap only)
+├── backend.tf             # Terraform S3 backend
+├── main.tf
+├── variables.tf
+├── output.tf
+├── terraform.tfvars.example
+└── README.md
+```
+
+## GitHub Actions Workflows
+
+| Workflow | Purpose |
 |---|---|
-| `main.tf`, `variables.tf`, `output.tf`, `backend.tf` | VPC, subnets, NAT, SGs, IAM (SSM), 2 EC2s, S3 remote state |
-| `python-app/` | Flask app + `requirements.txt` |
-| `.github/workflows/test.yml` | Verify OIDC works |
-| `.github/workflows/ssh-keygen.yml` | Create key pair, store private key in SSM Parameter Store |
-| `.github/workflows/infra.yml` | Terraform init/plan/apply |
-| `.github/workflows/bastionhost-ssh.yml` | Deploy via bastion SSH (02A) |
-| `.github/workflows/oidc-ssm.yml` | Deploy via SSM (02B) |
-| `.github/workflows/destroy.yml` | Tear everything down (type `destroy` to confirm) |
-| `scripts/bootstrap.sh` | One-time: S3 state bucket + OIDC provider + `OIDC-role` |
-| `terraform.tfvars.example` | Optional variable overrides |
-| `.gitignore` | Ignores state, plans, venvs |
+| **Test AWS OIDC** | Verifies GitHub can assume the AWS role via OIDC |
+| **Create & Import SSH Key via OIDC** | Generates an ED25519 key pair, imports the public key into EC2, and stores the private key in SSM Parameter Store (SecureString) |
+| **01 - Terraform Infra via OIDC** | Creates the VPC, EC2 instances and the rest of the infra |
+| **02A - OIDC + Bastion SSH Deploy** | Deploys the Python app to the private EC2 through the bastion (scp/ssh) |
+| **02B - OIDC + SSM Deploy** | Deploys the Python app using SSM Run Command |
+| **03 - Terraform Destroy via OIDC** | Destroys all Terraform-managed infra (type `destroy` to confirm) |
+| **Destroy SSH Key via OIDC** | Deletes the EC2 key pair and the SSM parameter (type `DELETE` to confirm) |
 
-## What was fixed
+---
 
-- Added missing `python-app/requirements.txt` (deploys were failing on it).
-- Private EC2 now has `user_data` that installs Python and creates/enables `python-app.service` (it did not exist before).
-- Deploy now uses a **venv** (`pip --break-system-packages` is not supported by AL2023's pip).
-- SSH user changed `ubuntu` → **`ec2-user`** (AMI is Amazon Linux 2023).
-- Instances now have `key_name`; SG rules added: bastion SSH (22), private SSH + app (22/5000) **only from the bastion SG**.
-- Terraform `required_version` raised to `>= 1.10` (`use_lockfile` needs it); workflow pins 1.10.5.
-- `ssh-keygen.yml`: `~` inside `fileb://` / `file://` isn't expanded by the shell → replaced with `$HOME`.
-- 02A: uses an SSH config with `ProxyJump`, cleaner and reliable; removed the unneeded Terraform steps.
-- 02B: parameters passed as JSON file (shell quoting was fragile); packages only `python-app/` (previously extracted the whole repo into `/opt/python-app`); finds the instance by tag, so **no `PRIVATE_EC2_INSTANCE_ID` secret needed**; prints SSM output even on failure.
+## Prerequisites
 
-## Quick start (VS Code + GitHub Actions)
+- An AWS account (or sandbox) with credentials that can create S3 buckets, IAM roles and OIDC providers
+- AWS CLI, Git and a Bash shell (Git Bash on Windows works)
+- A GitHub repository (this one, cloned or forked)
 
-1. Open the repo in VS Code. Copy `.env.example` to `.env` and paste your sandbox keys into it (`.env` is gitignored).
-2. Open a **Git Bash** terminal in VS Code and run: `bash scripts/bootstrap.sh`
-   (creates the S3 state bucket, GitHub OIDC provider and `OIDC-role`, and updates the role ARN in the workflows).
-3. Push: `git add -A && git commit -m "bootstrap" && git push`
-4. GitHub → Actions, run in order: **Test AWS OIDC** → **Create & Import SSH Key via OIDC** → **01 - Terraform Infra via OIDC** → **02B - OIDC + SSM Deploy** (or 02A).
+> **Security:** never commit AWS access keys or write them in shared notes or screenshots. Bootstrap uses short-lived or sandbox credentials from `.env`, which is git-ignored. Everything after bootstrap uses OIDC.
 
-No GitHub secrets or variables are needed.
+---
 
-## Prerequisites (one-time)
+## Setup and Usage
 
-**Quick way:** with admin credentials locally run
-`./scripts/bootstrap.sh` (defaults to `manojkumarsahoo-dev/Day-02-OIDC-SSM`; override with `GITHUB_REPO=<user>/<repo>`) – it creates items 1–3 below. Manual details:
+### 1. Clone and configure AWS locally (one time)
 
-1. **S3 state bucket** `terraform-state-bkt-manoj` in `us-east-1` must exist (see `backend.tf`).
-2. **GitHub OIDC provider** in IAM (`token.actions.githubusercontent.com`, audience `sts.amazonaws.com`).
-3. **IAM role `OIDC-role`** (account `216731772854`) whose trust policy allows your repo, e.g.:
-   ```json
-   {
-     "Effect": "Allow",
-     "Principal": {"Federated": "arn:aws:iam::216731772854:oidc-provider/token.actions.githubusercontent.com"},
-     "Action": "sts:AssumeRoleWithWebIdentity",
-     "Condition": {
-       "StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
-       "StringLike":   {"token.actions.githubusercontent.com:sub": "repo:<GITHUB_USER>/<REPO>:*"}
-     }
-   }
-   ```
-   Permissions needed: EC2, VPC, IAM (role/instance profile), SSM (`SendCommand`, `GetCommandInvocation`, `PutParameter`, `GetParameter`), S3 on the state bucket.
-4. Replace the account ID / role ARN in the workflows if yours differs.
+```bash
+git clone https://github.com/manojkumarsahoo-dev/Day-02-OIDC-SSM.git
+cd Day-02-OIDC-SSM
 
-## Steps to run
+cp .env.example .env      # fill in your AWS credentials
+aws configure             # region: us-east-1
+```
 
-Run from GitHub → **Actions** → select workflow → **Run workflow**.
+### 2. Run bootstrap (one time)
 
-1. **Test AWS OIDC** (`test.yml`) – must print your caller identity.
-2. **Create & Import SSH Key via OIDC** (`ssh-keygen.yml`) – keep the default `github-bastion-key`. Skip only if you use SSM-only *and* set `key_name` accordingly. Run once (re-running fails if the key pair already exists – delete it first).
-3. **01 - Terraform Infra via OIDC** (`infra.yml`) – creates VPC, NAT, EC2s. Wait ~3–5 min after it finishes for `user_data` to complete and SSM agent to register.
-4. Deploy – choose one:
-   - **02B - OIDC + SSM Deploy** (`oidc-ssm.yml`) – recommended, no open SSH needed.
-   - **02A - OIDC + Bastion SSH Deploy** (`bastionhost-ssh.yml`).
-5. Verify:
-   - Public nginx: `terraform output public_website` → `http://<public-ip>`
-   - App (from the private instance via SSM Session Manager):
-     ```bash
-     aws ssm start-session --target <private_instance_id>
-     curl http://localhost:5000/health   # {"status":"healthy",...}
-     ```
+```bash
+cd scripts/
+sh bootstrap.sh
+```
+
+This creates:
+
+- S3 state bucket `terraform-state-bkt-manoj`
+- GitHub OIDC provider
+- IAM role `OIDC-role` (and updates the `role-to-assume` value in `.github/workflows/*.yml`)
+
+Then **push the changes** so the workflows in the repo use the new role:
+
+```bash
+git add -A && git commit -m "bootstrap" && git push
+```
+
+### 3. Update the IAM role trust policy
+
+Bootstrap creates the trust policy with a placeholder, so update it with your repo.
+
+1. Get your subject claim prefix: GitHub repo → **Settings → Actions → OIDC** → copy the **Default subject claim prefix**. It looks like `repo:<owner>@<owner-id>/<repo>@<repo-id>`.
+2. AWS Console → **IAM → Roles → `OIDC-role` → Trust relationships → Edit trust policy**:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com"
+        },
+        "StringLike": {
+          "token.actions.githubusercontent.com:sub": [
+            "repo:<owner>@<owner-id>/Day-02-OIDC-SSM@<repo-id>:*",
+            "repo:<owner>/Day-02-OIDC-SSM:*"
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+Replace `<ACCOUNT_ID>`, `<owner>`, `<owner-id>` and `<repo-id>` with your values. Repos created or renamed after July 15, 2026 use immutable subject claims (the `@id` form), so the policy lists both forms.
+
+### 4. Run the GitHub Actions part
+
+Open the repo on GitHub → **Actions** and run these in order:
+
+1. **Test AWS OIDC** → Run workflow. Expected: the connection is verified and `sts get-caller-identity` shows the assumed `OIDC-role`.
+2. **Create & Import SSH Key via OIDC** → enter a key pair name (e.g. `github-bastion-keypair`) → Run workflow.
+3. **01 - Terraform Infra via OIDC** → Run workflow. Before running, check that `backend.tf` uses the same bucket name as the bootstrap bucket. Expected: `Apply complete! Resources: 17 added`.
+
+### 5. `backend.tf`
+
+```hcl
+terraform {
+  backend "s3" {
+    bucket       = "terraform-state-bkt-manoj" # same as the bootstrap bucket
+    key          = "aws-python-app/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}
+```
+
+### 6. Deploy the Python app (pick one)
+
+**Option A: Bastion + SSH**
+
+1. Run **02A - OIDC + Bastion SSH Deploy**. It copies `python-app/` to `/opt/python-app/` on the private instance with `scp` and installs it with `ssh`.
+
+**Option B: SSM**
+
+1. Run **02B - OIDC + SSM Deploy**. It finds the private instance and deploys through SSM Run Command.
+
+### 7. Verify the deployment
+
+Connect to the private instance with **EC2 → Connect → Session Manager** (SSM), then:
+
+```bash
+sudo su -
+curl http://localhost:5000/health
+# {"application":"Python Flask App","status":"healthy"}
+
+curl http://localhost:5000
+# <h1>Hello from AWS EC2!</h1>
+# <h2>Terraform + GitHub Actions Deployment</h2>
+# <p>My sample Python application is running successfully.</p>
+
+sudo systemctl status python-app.service
+# Active: active (running)
+```
+
+The app runs as the `python-app.service` systemd unit from `/opt/python-app/venv`.
+
+---
 
 ## Cleanup
 
-Run workflow **03 - Terraform Destroy via OIDC** and type `destroy`. The NAT Gateway and Elastic IP cost money while running.
+1. Run **03 - Terraform Destroy via OIDC** and type `destroy` to confirm. Expected: `Destroy complete! Resources: 17 destroyed`.
+2. Run **Destroy SSH Key via OIDC**, enter the key pair name and type `DELETE` to confirm. This removes the EC2 key pair and the SSM parameter.
+3. Bootstrap resources are **not** removed by the workflows, so delete these manually:
+   - S3 state bucket `terraform-state-bkt-manoj` (empty it first)
+   - IAM role `OIDC-role` (and the GitHub OIDC provider if you no longer need it)
 
-## Security notes
+---
 
-- Bastion SSH is open to `0.0.0.0/0` by default because GitHub-hosted runner IPs change. Set `ssh_allowed_cidr` to restrict it, or just use the SSM workflow and remove the port 22 rule.
-- Scope the OIDC role trust policy to your exact repo/branch and use least-privilege permissions.
+## Key Concepts
+
+- **OIDC federation:** GitHub issues a short-lived token per workflow run, and AWS exchanges it for temporary credentials. No access keys are stored as secrets.
+- **Private app server:** the app instance has no public IP and no port 22. It is reachable only through the bastion (SSH tunnel) or SSM.
+- **Remote state:** Terraform state lives in S3 with encryption and lock-file support.
+- **Secure key handling:** the generated private key is stored in SSM Parameter Store as a SecureString, not in the repo.
+
+## Troubleshooting
+
+| Problem | Likely cause / fix |
+|---|---|
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | Trust policy `sub` doesn't match the repo. Re-copy the subject claim prefix from Settings → Actions → OIDC. |
+| Workflows use the wrong role | Run `git push` after `bootstrap.sh` so the updated `role-to-assume` is in the repo. |
+| Terraform can't find or lock state | `bucket` in `backend.tf` must exactly match the bootstrap bucket. |
+| Bootstrap fails with missing or invalid credentials | Refresh the keys in `.env` and run `bootstrap.sh` again. |
+| Can't connect to the private instance | Use SSM Session Manager. The instance needs the SSM instance profile and outbound access through the NAT Gateway. |
+
+## Author
+
+**Manoj Kumar Sahoo**: [GitHub](https://github.com/manojkumarsahoo-dev)
