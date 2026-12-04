@@ -51,4 +51,9 @@ fi
 aws iam attach-role-policy --role-name "$ROLE_NAME" --policy-arn arn:aws:iam::aws:policy/AdministratorAccess
 
 echo "Done. Role ARN: arn:aws:iam::${ACCOUNT_ID}:role/${ROLE_NAME}"
-echo "If the account ID differs from 822824391920, update role-to-assume in .github/workflows/*.yml"
+
+# Keep workflows in sync with the account this script ran against
+if [ -d .github/workflows ]; then
+  sed -i -E "s#arn:aws:iam::[0-9]{12}:role/${ROLE_NAME}#arn:aws:iam::${ACCOUNT_ID}:role/${ROLE_NAME}#g" .github/workflows/*.yml
+  echo "Updated role-to-assume in .github/workflows/*.yml - commit and push these changes."
+fi
