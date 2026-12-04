@@ -29,4 +29,84 @@ jobs:
           set -euo pipefail
           PUBLIC_EC2_IP=$(aws ec2 describe-instances \
             --filters "Name=tag:Name,Values=public-ec2" \
-                      "Name=instance-state-name,Valu
+                      "Name=instance-state-name,Values=running" \
+            --query "Reservations[0].Instances[0].PublicIpAddress" \
+            --output text)
+
+          PRIVATE_EC2_IP=$(aws ec2 describe-instances \
+            --filters "Name=tag:Name,Values=private-ec2" \
+                      "Name=instance-state-name,Values=running" \
+            --query "Reservations[0].Instances[0].PrivateIpAddress" \
+            --output text)
+
+          if [ -z "$PUBLIC_EC2_IP" ] || [ "$PUBLIC_EC2_IP" = "None" ] || \
+             [ -z "$PRIVATE_EC2_IP" ] || [ "$PRIVATE_EC2_IP" = "None" ]; then
+            echo "ERROR: Could not find both EC2 instances"
+            exit 1
+          fi
+
+          echo "PUBLIC_EC2_IP=$PUBLIC_EC2_IP" >> "$GITHUB_ENV"
+          echo "PRIVATE_EC2_IP=$PRIVATE_EC2_IP" >> "$GITHUB_ENV"
+
+      # 4. Retrieve SSH private key from SSM Parameter Store
+      - name: Retrieve SSH private key
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          aws ssm get-parameter \
+            --name "/ssh/github-bastion-key/private_key" \
+            --with-decryption \
+            --query "Parameter.Value" \
+            --output text > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+
+      # 5. SSH config: bastion (public) + private host via ProxyJump
+      - name: Configure SSH
+        run: |
+          ssh-keyscan -H "$PUBLIC_EC2_IP" >> ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host bastion
+            HostName $PUBLIC_EC2_IP
+            User ec2-user
+            IdentityFile ~/.ssh/id_ed25519
+            StrictHostKeyChecking yes
+
+          Host private
+            HostName $PRIVATE_EC2_IP
+            User ec2-user
+            IdentityFile ~/.ssh/id_ed25519
+            ProxyJump bastion
+            StrictHostKeyChecking no
+            UserKnownHostsFile /dev/null
+          CFG
+          sed -i 's/^          //' ~/.ssh/config
+          chmod 600 ~/.ssh/config ~/.ssh/known_hosts
+
+      # 6. Test connections
+      - name: Test bastion and private connection
+        run: |
+          ssh bastion "echo Bastion SSH OK"
+          ssh private "echo Private EC2 SSH OK"
+
+      # 7. Copy app through bastion
+      - name: Copy Python application
+        run: |
+          scp -r ./python-app/* private:/opt/python-app/
+
+      # 8. Install dependencies in a venv and restart service
+      - name: Deploy Python application
+        run: |
+          ssh private "
+            set -e
+            cd /opt/python-app
+            python3 -m venv venv
+            venv/bin/pip install -r requirements.txt
+            sudo systemctl restart python-app.service
+            sleep 2
+            curl -fsS http://localhost:5000/health
+          "
+
+      # 9. Cleanup
+      - name: Cleanup SSH keys
+        if: always()
+        run: rm -rf ~/.ssh/id_ed25519 ~/.ssh/config
